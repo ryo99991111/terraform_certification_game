@@ -1,41 +1,113 @@
-'use strict';
+// =============================================
+// TERRAFORM QUEST - game.js
+// Final Fantasy-style RPG for Terraform study
+// =============================================
 
-// ── GAME STATE ──────────────────────────────────────────────────────────────
+// ---- Audio Context ----
+let audioCtx = null;
+function getAudio() {
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e) {}
+  }
+  return audioCtx;
+}
+
+function playBeep(freq, duration, startTime, type = 'square', vol = 0.15) {
+  const ctx = getAudio();
+  if (!ctx) return;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, startTime);
+  gain.gain.setValueAtTime(vol, startTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, startTime + duration);
+  osc.start(startTime);
+  osc.stop(startTime + duration);
+}
+
+function soundCorrect() {
+  const ctx = getAudio(); if (!ctx) return;
+  const t = ctx.currentTime;
+  playBeep(523, 0.1, t);        // C5
+  playBeep(659, 0.1, t + 0.1);  // E5
+  playBeep(784, 0.1, t + 0.2);  // G5
+  playBeep(1047, 0.2, t + 0.3); // C6
+}
+
+function soundWrong() {
+  const ctx = getAudio(); if (!ctx) return;
+  const t = ctx.currentTime;
+  playBeep(200, 0.15, t, 'sawtooth', 0.2);
+  playBeep(150, 0.2, t + 0.15, 'sawtooth', 0.15);
+}
+
+function soundMenuSelect() {
+  const ctx = getAudio(); if (!ctx) return;
+  playBeep(440, 0.05, ctx.currentTime, 'square', 0.08);
+}
+
+function soundVictory() {
+  const ctx = getAudio(); if (!ctx) return;
+  const t = ctx.currentTime;
+  const melody = [523, 659, 784, 1047, 784, 1047, 1175];
+  melody.forEach((f, i) => playBeep(f, 0.12, t + i * 0.12));
+}
+
+// ---- Global State ----
 const G = {
   screen: 'title',
   playerName: '',
-  hp: 100, maxHp: 100,
-  mp: 30, maxMp: 30,
+  hp: 100,
+  maxHp: 100,
+  mp: 30,
+  maxMp: 30,
   potions: 3,
   score: 0,
-  completedDomains: [],
-
-  // Battle
-  domainIdx: 0,
-  domain: null,
-  queue: [],        // shuffled questions for this battle
-  qIdx: 0,         // current question index in queue
-  results: [],     // 'correct'|'wrong' per question
+  clearedDungeons: [],
+  currentDomain: null,
+  battleQuestions: [],
+  currentQIndex: 0,
   enemyHp: 0,
   enemyMaxHp: 0,
-  phase: 'menu',   // menu|question|hint|result|done
-  hintUsed: false,
+  selectedMenu: 0,
+  phase: 'menu',
+  showingHint: false,
+  wrongCount: 0,
+  worldMapCursor: 0,
+  currentEnemy: null,
+  messageQueue: [],
+  typewriterTimer: null,
 };
 
-const QUESTIONS_PER_BATTLE = 5;
-const ENEMY_HP_NORMAL = 80;
-const ENEMY_HP_BOSS = 120;
-const DMG_CORRECT = 22;
-const DMG_CORRECT_BOSS = 18;
-const DMG_WRONG = 18;
-const DMG_WRONG_BOSS = 24;
-const HINT_MP_COST = 10;
-const RUN_DAMAGE = 12;
-const POTION_HEAL = 40;
+// ---- Dungeon Definitions ----
+const DUNGEONS = [
+  { id: 'domain1', name: 'IaCの王国',       enemy: '🟢', enemyName: 'カオスブロブ',         enemyHp: 80,  color: '#00aa44' },
+  { id: 'domain2', name: '目的の神殿',       enemy: '👻', enemyName: 'コンフューズドゴースト', enemyHp: 80,  color: '#8844aa' },
+  { id: 'domain3', name: '基礎の迷宮',       enemy: '🧌', enemyName: 'プロバイダーオーク',    enemyHp: 80,  color: '#aa4400' },
+  { id: 'domain4', name: 'ワークフローの砦', enemy: '👺', enemyName: 'エラーゴブリン',        enemyHp: 80,  color: '#aa2200' },
+  { id: 'domain5', name: 'モジュールの山',   enemy: '🐍', enemyName: 'ネストサーペント',      enemyHp: 80,  color: '#006644' },
+  { id: 'domain6', name: 'ステートの沼',     enemy: '🔐', enemyName: 'ロックゴーレム',        enemyHp: 80,  color: '#224466' },
+  { id: 'domain7', name: 'HCLの高地',        enemy: '🧙', enemyName: 'シンタックスウィッチ',  enemyHp: 80,  color: '#664400' },
+  { id: 'domain8', name: 'クラウドの城',     enemy: '👑', enemyName: 'クラウドエンペラー',    enemyHp: 120, color: '#884400' },
+];
 
-// ── HELPERS ─────────────────────────────────────────────────────────────────
-function $(id) { return document.getElementById(id); }
-function gc() { return $('game-container'); }
+const BATTLE_MENU = ['⚔ FIGHT', '✨ MAGIC', '🧪 ITEM', '🏃 RUN'];
+
+// ---- Utility ----
+function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+
+function hpBarClass(current, max) {
+  const pct = current / max;
+  if (pct > 0.5) return 'green';
+  if (pct > 0.25) return 'yellow';
+  return 'red';
+}
+
+function hpBarWidth(current, max) {
+  return clamp(Math.round((current / max) * 100), 0, 100) + '%';
+}
 
 function shuffle(arr) {
   const a = [...arr];
@@ -46,657 +118,790 @@ function shuffle(arr) {
   return a;
 }
 
-function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
-
-function hpColor(pct) {
-  if (pct > 0.5) return '#44ff44';
-  if (pct > 0.25) return '#ffaa00';
-  return '#ff3333';
+function escapeHtml(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
-function barClass(pct) {
-  if (pct > 0.5) return 'bar-hp';
-  if (pct > 0.25) return 'bar-hp mid';
-  return 'bar-hp low';
-}
-
-// Web Audio beeps
-let audioCtx = null;
-function beep(freq, dur, type = 'square', vol = 0.15) {
+// ---- localStorage ----
+function saveProgress() {
   try {
-    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.type = type;
-    osc.frequency.value = freq;
-    gain.gain.setValueAtTime(vol, audioCtx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
-    osc.start();
-    osc.stop(audioCtx.currentTime + dur);
-  } catch (e) {}
+    localStorage.setItem('tfquest_dungeons', JSON.stringify(G.clearedDungeons));
+    localStorage.setItem('tfquest_score', String(G.score));
+    localStorage.setItem('tfquest_name', G.playerName);
+  } catch(e) {}
 }
 
-function sfxSelect()  { beep(440, 0.05); }
-function sfxCorrect() { beep(523, 0.1); setTimeout(() => beep(659, 0.1), 100); setTimeout(() => beep(784, 0.2), 200); }
-function sfxWrong()   { beep(200, 0.1, 'sawtooth'); setTimeout(() => beep(150, 0.2, 'sawtooth'), 120); }
-function sfxPotion()  { beep(600, 0.08); setTimeout(() => beep(800, 0.08), 90); setTimeout(() => beep(1000, 0.15), 180); }
-function sfxVictory() {
-  const melody = [523,659,784,1047];
-  melody.forEach((f, i) => setTimeout(() => beep(f, 0.15), i * 150));
-}
-
-// LocalStorage save/load
-function saveGame() {
+function loadProgress() {
   try {
-    localStorage.setItem('tq_save', JSON.stringify({
-      playerName: G.playerName,
-      hp: G.hp, maxHp: G.maxHp,
-      mp: G.mp, maxMp: G.maxMp,
-      potions: G.potions,
-      score: G.score,
-      completedDomains: G.completedDomains,
-    }));
-  } catch (e) {}
+    const d = localStorage.getItem('tfquest_dungeons');
+    const s = localStorage.getItem('tfquest_score');
+    const n = localStorage.getItem('tfquest_name');
+    if (d) G.clearedDungeons = JSON.parse(d);
+    if (s) G.score = parseInt(s, 10) || 0;
+    if (n) G.playerName = n;
+  } catch(e) {}
 }
 
-function loadGame() {
-  try {
-    const raw = localStorage.getItem('tq_save');
-    if (!raw) return false;
-    const s = JSON.parse(raw);
-    Object.assign(G, s);
-    return true;
-  } catch (e) { return false; }
+// ---- Typewriter ----
+let typewriterTimer = null;
+
+function typewriterWrite(elementId, text, callback) {
+  if (typewriterTimer) { clearTimeout(typewriterTimer); typewriterTimer = null; }
+  const el = document.getElementById(elementId);
+  if (!el) { if (callback) callback(); return; }
+  let i = 0;
+  el.textContent = '';
+  function tick() {
+    if (i < text.length) {
+      el.textContent += text[i++];
+      typewriterTimer = setTimeout(tick, 28);
+    } else {
+      typewriterTimer = null;
+      if (callback) callback();
+    }
+  }
+  tick();
 }
 
-function resetGame() {
-  G.playerName = '';
-  G.hp = 100; G.maxHp = 100;
-  G.mp = 30; G.maxMp = 30;
-  G.potions = 3;
-  G.score = 0;
-  G.completedDomains = [];
-  try { localStorage.removeItem('tq_save'); } catch(e) {}
-}
-
-// ── RENDER DISPATCHER ────────────────────────────────────────────────────────
-function render() {
-  const c = gc();
-  c.innerHTML = '';
-  switch (G.screen) {
-    case 'title':    renderTitle(c);    break;
-    case 'nameEntry': renderNameEntry(c); break;
-    case 'worldMap': renderWorldMap(c); break;
-    case 'battle':   renderBattle(c);   break;
-    case 'victory':  renderVictory(c);  break;
-    case 'defeat':   renderDefeat(c);   break;
-    case 'gameClear': renderGameClear(c); break;
-    case 'gameOver': renderGameOver(c); break;
+function setMessage(text) {
+  if (typewriterTimer) { clearTimeout(typewriterTimer); typewriterTimer = null; }
+  const el = document.getElementById('msg-text');
+  if (el) {
+    let i = 0;
+    el.textContent = '';
+    function tick() {
+      if (i < text.length) {
+        el.textContent += text[i++];
+        typewriterTimer = setTimeout(tick, 28);
+      } else {
+        typewriterTimer = null;
+      }
+    }
+    tick();
   }
 }
 
-function showScreen(name) {
-  G.screen = name;
+function setMessageInstant(text) {
+  if (typewriterTimer) { clearTimeout(typewriterTimer); typewriterTimer = null; }
+  const el = document.getElementById('msg-text');
+  if (el) el.textContent = text;
+}
+
+// ---- Animation helpers ----
+function shakeEnemy() {
+  const el = document.getElementById('enemy-sprite');
+  if (!el) return;
+  el.classList.remove('shake');
+  void el.offsetWidth;
+  el.classList.add('shake');
+  setTimeout(() => el.classList.remove('shake'), 600);
+}
+
+function flashPlayerStats() {
+  const el = document.getElementById('player-stats-panel');
+  if (!el) return;
+  el.classList.remove('damage-flash');
+  void el.offsetWidth;
+  el.classList.add('damage-flash');
+  setTimeout(() => el.classList.remove('damage-flash'), 700);
+}
+
+// ---- Render ----
+function render() {
+  const root = document.getElementById('game');
+  if (!root) return;
+  switch (G.screen) {
+    case 'title':    root.innerHTML = renderTitle();    bindTitle();    break;
+    case 'nameEntry': root.innerHTML = renderNameEntry(); bindNameEntry(); break;
+    case 'worldMap': root.innerHTML = renderWorldMap(); bindWorldMap(); break;
+    case 'battle':   root.innerHTML = renderBattle();   bindBattle();   break;
+    case 'gameClear': root.innerHTML = renderGameClear(); bindGameClear(); break;
+    case 'gameOver':  root.innerHTML = renderGameOver();  bindGameOver();  break;
+  }
+}
+
+// ---- Title Screen ----
+function renderTitle() {
+  const bestScore = G.score > 0 ? `BEST SCORE: ${G.score}` : '';
+  return `
+<div class="game-screen title-screen">
+  <div class="title-decoration">🗡️ ⚡ 🗡️</div>
+  <div class="title-main">TERRAFORM<br>QUEST</div>
+  <div class="title-sub">～テラフォームの伝説～</div>
+  <div class="title-version">HashiCorp Certified: Terraform Associate 2026</div>
+  <div class="title-press-enter">PRESS ENTER TO START</div>
+  ${bestScore ? `<div class="title-score-display">${escapeHtml(bestScore)}</div>` : ''}
+</div>`;
+}
+
+function bindTitle() {
+  // keyboard handled globally
+}
+
+// ---- Name Entry Screen ----
+function renderNameEntry() {
+  return `
+<div class="game-screen name-entry-screen">
+  <div class="title-decoration">👤</div>
+  <div class="name-entry-title">TERRAFORM QUEST</div>
+  <div class="name-entry-prompt">勇者の名前を入力せよ</div>
+  <div class="name-input-wrapper">
+    <input type="text" id="name-input" class="name-input" maxlength="12"
+      placeholder="名前を入力..." value="${escapeHtml(G.playerName)}" autocomplete="off" spellcheck="false">
+  </div>
+  <div class="name-confirm-hint">Enterキーで決定</div>
+</div>`;
+}
+
+function bindNameEntry() {
+  const inp = document.getElementById('name-input');
+  if (inp) {
+    inp.focus();
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        const name = inp.value.trim();
+        if (name.length > 0) {
+          G.playerName = name;
+          G.screen = 'worldMap';
+          G.worldMapCursor = 0;
+          render();
+        }
+      }
+    });
+    inp.addEventListener('input', (e) => {
+      G.playerName = e.target.value;
+    });
+  }
+}
+
+// ---- World Map Screen ----
+function isDungeonUnlocked(index) {
+  if (index === 0) return true;
+  return G.clearedDungeons.includes(DUNGEONS[index - 1].id);
+}
+
+function renderWorldMap() {
+  const cleared = G.clearedDungeons.length;
+  const pct = Math.round((cleared / DUNGEONS.length) * 100);
+
+  let dungeonBtns = '';
+  DUNGEONS.forEach((d, i) => {
+    const unlocked = isDungeonUnlocked(i);
+    const isCleared = G.clearedDungeons.includes(d.id);
+    const isSel = G.worldMapCursor === i;
+
+    let cls = 'dungeon-btn';
+    if (!unlocked) cls += ' locked';
+    else if (isCleared) cls += ' cleared';
+    if (isSel && unlocked) cls += ' selected';
+
+    const statusText = !unlocked ? '🔒 LOCKED'
+      : isCleared ? '✅ CLEARED'
+      : '⚔ 挑戦可能';
+
+    dungeonBtns += `
+<button class="${cls}" data-index="${i}" ${!unlocked ? 'disabled' : ''}>
+  <span class="dungeon-number">DOMAIN ${i + 1}</span>
+  <span class="dungeon-btn-name">${escapeHtml(d.name)}</span>
+  <span class="dungeon-btn-status">${statusText}</span>
+</button>`;
+  });
+
+  return `
+<div class="game-screen world-map-screen">
+  <div class="world-map-header">
+    <div class="world-map-title">🗺 WORLD MAP</div>
+    <div class="world-map-stats">
+      ${escapeHtml(G.playerName)} の冒険<br>
+      SCORE: ${G.score}<br>
+      HP: ${G.hp}/${G.maxHp}
+    </div>
+  </div>
+  <div class="world-map-subtitle">矢印キーで選択 / Enterで決定</div>
+  <div class="dungeon-grid" id="dungeon-grid">
+    ${dungeonBtns}
+  </div>
+  <div class="world-map-progress">
+    進捗: ${cleared}/${DUNGEONS.length} ダンジョン攻略済み (${pct}%)
+    <div class="progress-bar-outer"><div class="progress-bar-inner" style="width:${pct}%"></div></div>
+  </div>
+</div>`;
+}
+
+function bindWorldMap() {
+  document.querySelectorAll('.dungeon-btn[data-index]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const i = parseInt(btn.dataset.index, 10);
+      if (isDungeonUnlocked(i)) {
+        G.worldMapCursor = i;
+        startBattle(i);
+      }
+    });
+    btn.addEventListener('mouseenter', () => {
+      const i = parseInt(btn.dataset.index, 10);
+      if (isDungeonUnlocked(i)) {
+        G.worldMapCursor = i;
+        renderWorldMapCursor();
+      }
+    });
+  });
+}
+
+function renderWorldMapCursor() {
+  document.querySelectorAll('.dungeon-btn[data-index]').forEach(btn => {
+    const i = parseInt(btn.dataset.index, 10);
+    const unlocked = isDungeonUnlocked(i);
+    const isCleared = G.clearedDungeons.includes(DUNGEONS[i].id);
+    btn.classList.toggle('selected', G.worldMapCursor === i && unlocked);
+  });
+}
+
+// ---- Start Battle ----
+function startBattle(dungeonIndex) {
+  soundMenuSelect();
+  const dungeon = DUNGEONS[dungeonIndex];
+  G.currentDomain = dungeon.id;
+  G.currentEnemy = dungeon;
+
+  const pool = window.QUESTIONS[dungeon.id] || [];
+  G.battleQuestions = shuffle(pool).slice(0, 5);
+  G.currentQIndex = 0;
+  G.enemyMaxHp = dungeon.enemyHp;
+  G.enemyHp = dungeon.enemyHp;
+  G.selectedMenu = 0;
+  G.phase = 'menu';
+  G.showingHint = false;
+  G.wrongCount = 0;
+  G.screen = 'battle';
+  render();
+
+  setTimeout(() => {
+    setMessage(`${dungeon.enemy} ${dungeon.enemyName}が現れた！\n戦いの準備をせよ！`);
+  }, 100);
+}
+
+// ---- Battle Screen ----
+function renderBattle() {
+  if (!G.currentEnemy) return '<div>Error</div>';
+  const en = G.currentEnemy;
+  const q = G.battleQuestions[G.currentQIndex];
+
+  const enemyHpPct = hpBarWidth(G.enemyHp, G.enemyMaxHp);
+  const enemyHpClass = hpBarClass(G.enemyHp, G.enemyMaxHp);
+  const playerHpPct = hpBarWidth(G.hp, G.maxHp);
+  const playerHpClass = hpBarClass(G.hp, G.maxHp);
+  const playerMpPct = hpBarWidth(G.mp, G.maxMp);
+
+  // Build content for message/question area and battle menu
+  let messageAreaHtml = '';
+  let battleMenuHtml = '';
+
+  if (G.phase === 'question' && q) {
+    messageAreaHtml = renderQuestionArea(q);
+    battleMenuHtml = `<div class="battle-menu-area" id="battle-menu" style="display:none"></div>`;
+  } else {
+    messageAreaHtml = `
+<div class="message-box" id="message-box">
+  <div class="message-text" id="msg-text"></div>
+</div>`;
+    battleMenuHtml = `
+<div class="battle-menu-area" id="battle-menu">
+  ${BATTLE_MENU.map((label, i) => `
+  <button class="btn${G.selectedMenu === i ? ' selected' : ''}" data-menu="${i}">${label}</button>`).join('')}
+</div>`;
+  }
+
+  return `
+<div class="game-screen battle-screen">
+  <div class="enemy-area">
+    <div class="enemy-name">${escapeHtml(en.enemyName)}</div>
+    <div class="enemy-sprite" id="enemy-sprite">${escapeHtml(en.enemy)}</div>
+    <div class="enemy-hp-label">HP: ${G.enemyHp} / ${G.enemyMaxHp}</div>
+    <div class="hp-bar-outer" style="width:160px">
+      <div class="hp-bar-inner ${enemyHpClass}" id="enemy-hp-bar" style="width:${enemyHpPct}"></div>
+    </div>
+    <div style="font-size:7px;color:#446688;margin-top:6px">問題 ${G.currentQIndex + 1}/5</div>
+  </div>
+
+  <div class="player-stats" id="player-stats-panel">
+    <div class="player-name-display">👤 ${escapeHtml(G.playerName)}</div>
+    <div class="stat-label">HP</div>
+    <div class="stat-row">
+      <span class="stat-value" style="font-size:7px">${G.hp}/${G.maxHp}</span>
+      <div class="hp-bar-outer" style="flex:1">
+        <div class="hp-bar-inner ${playerHpClass}" style="width:${playerHpPct}"></div>
+      </div>
+    </div>
+    <div class="stat-label">MP</div>
+    <div class="stat-row">
+      <span class="stat-value" style="font-size:7px">${G.mp}/${G.maxMp}</span>
+      <div class="hp-bar-outer" style="flex:1">
+        <div class="mp-bar-inner" style="width:${playerMpPct}"></div>
+      </div>
+    </div>
+    <div class="score-display">SCORE: ${G.score}</div>
+    <div class="potions-display">🧪 ポーション: ${G.potions}本</div>
+  </div>
+
+  ${messageAreaHtml}
+  ${battleMenuHtml}
+</div>`;
+}
+
+function renderQuestionArea(q) {
+  let optionsHtml = q.options.map((opt, i) => `
+<button class="option-btn" data-opt="${i}" id="opt-${i}">
+  ${i + 1}. ${escapeHtml(opt)}
+</button>`).join('');
+
+  return `
+<div class="message-box" id="question-area" style="overflow-y:auto; padding:10px 14px;">
+  <div class="question-text" id="question-text">${escapeHtml(q.q)}</div>
+  <div class="question-options" id="question-options">
+    ${optionsHtml}
+  </div>
+</div>`;
+}
+
+function bindBattle() {
+  // Battle menu buttons
+  document.querySelectorAll('#battle-menu .btn[data-menu]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const i = parseInt(btn.dataset.menu, 10);
+      G.selectedMenu = i;
+      soundMenuSelect();
+      handleMenuSelect(i);
+    });
+  });
+
+  // Option buttons
+  document.querySelectorAll('.option-btn[data-opt]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const i = parseInt(btn.dataset.opt, 10);
+      handleAnswer(i);
+    });
+  });
+}
+
+// ---- Battle Menu Handling ----
+function handleMenuSelect(index) {
+  switch(index) {
+    case 0: doFight();  break;
+    case 1: doMagic();  break;
+    case 2: doItem();   break;
+    case 3: doRun();    break;
+  }
+}
+
+function doFight() {
+  const q = G.battleQuestions[G.currentQIndex];
+  if (!q) return;
+  G.phase = 'question';
+  G.showingHint = false;
+  G.wrongCount = 0;
   render();
 }
 
-// ── TITLE SCREEN ─────────────────────────────────────────────────────────────
-function renderTitle(c) {
-  const hasSave = (() => { try { return !!localStorage.getItem('tq_save'); } catch(e) { return false; } })();
-
-  c.innerHTML = `
-    <div class="title-screen">
-      <div class="title-stars">⭐ ☆ ⭐ ☆ ⭐</div>
-      <div class="title-logo">TERRAFORM QUEST</div>
-      <div class="title-sub">～ テラフォームの伝説 ～</div>
-      <div class="title-badge">HashiCorp Certified: Terraform Associate 2026</div>
-      <div style="font-size:9px;color:#888;margin-top:4px;line-height:2">
-        8つのダンジョンを制覇して<br>
-        Terraform の達人を目指せ！
-      </div>
-      <div style="display:flex;flex-direction:column;gap:12px;align-items:center;margin-top:16px">
-        <button class="btn" id="btn-new">⚔️ はじめから</button>
-        ${hasSave ? '<button class="btn" id="btn-cont">▶ つづきから</button>' : ''}
-      </div>
-      <div class="title-press" style="margin-top:16px">Press ENTER to Start</div>
-    </div>`;
-
-  $('btn-new').onclick = () => { sfxSelect(); resetGame(); showScreen('nameEntry'); };
-  if (hasSave) {
-    $('btn-cont').onclick = () => { sfxSelect(); loadGame(); showScreen('worldMap'); };
+function doMagic() {
+  if (G.mp < 10) {
+    G.phase = 'menu';
+    render();
+    setTimeout(() => setMessage('MPが足りない！\n（MAGICには10MP必要）'), 50);
+    return;
   }
-  document.onkeydown = (e) => {
-    if (e.key === 'Enter') { sfxSelect(); resetGame(); showScreen('nameEntry'); }
-  };
-}
-
-// ── NAME ENTRY ───────────────────────────────────────────────────────────────
-function renderNameEntry(c) {
-  c.innerHTML = `
-    <div class="name-screen">
-      <div class="panel" style="padding:32px;text-align:center;max-width:480px;width:100%">
-        <div style="font-size:11px;color:#aaf;margin-bottom:24px;line-height:2">
-          あなたの名前を入力してください
-        </div>
-        <div class="name-input-wrap" style="justify-content:center">
-          <span style="font-size:10px;color:#ffdd44">▶</span>
-          <input id="name-input" type="text" maxlength="8" placeholder="HERO" autocomplete="off" />
-        </div>
-        <div style="font-size:7px;color:#666;margin-top:12px">最大8文字</div>
-        <div style="margin-top:24px">
-          <button class="btn" id="btn-start">決定 →</button>
-        </div>
-      </div>
-    </div>`;
-
-  const inp = $('name-input');
-  inp.focus();
-
-  function confirm() {
-    const name = inp.value.trim() || 'HERO';
-    G.playerName = name.slice(0, 8);
-    sfxSelect();
-    showScreen('worldMap');
-  }
-
-  $('btn-start').onclick = confirm;
-  inp.onkeydown = (e) => { if (e.key === 'Enter') confirm(); };
-  document.onkeydown = null;
-}
-
-// ── WORLD MAP ────────────────────────────────────────────────────────────────
-function renderWorldMap(c) {
-  document.onkeydown = null;
-  const hpPct = G.hp / G.maxHp;
-  const hpColor2 = hpColor(hpPct);
-
-  const dungeons = DOMAINS.map((d, i) => {
-    const cleared = G.completedDomains.includes(d.id);
-    const locked = i > 0 && !G.completedDomains.includes(DOMAINS[i - 1].id);
-    return { d, i, cleared, locked };
-  });
-
-  c.innerHTML = `
-    <div class="world-map panel">
-      <div class="map-title">🗺️ ワールドマップ</div>
-      <div class="map-subtitle">HashiCorp Certified: Terraform Associate 2026</div>
-      <div class="map-stats">
-        <span>👤 ${G.playerName}</span>
-        <span style="color:${hpColor2}">❤️ HP: ${G.hp}/${G.maxHp}</span>
-        <span style="color:#4488ff">🔮 MP: ${G.mp}/${G.maxMp}</span>
-        <span>🧪 ポーション: ${G.potions}</span>
-        <span style="color:#ffdd44">⭐ スコア: ${G.score}</span>
-      </div>
-      <div class="map-grid">
-        ${dungeons.map(({ d, i, cleared, locked }) => `
-          <div class="dungeon-btn ${locked ? 'locked' : ''} ${cleared ? 'cleared' : ''}"
-               id="dng-${d.id}" data-idx="${i}"
-               style="${cleared ? 'border-color:#44ff88' : ''}">
-            <div class="dungeon-emoji">${locked ? '🔒' : d.enemyEmoji}</div>
-            <div class="dungeon-name">${d.name}</div>
-            <div class="dungeon-sub">${d.subtitle}</div>
-            ${cleared ? '<div style="font-size:7px;color:#44ff88;margin-top:2px">クリア済み</div>' : ''}
-            ${locked ? '<div style="font-size:7px;color:#888;margin-top:2px">ロック中</div>' : ''}
-          </div>
-        `).join('')}
-      </div>
-      <div style="margin-top:14px;font-size:7px;color:#666;text-align:center">
-        ${G.completedDomains.length}/8 ダンジョンクリア
-        ${G.completedDomains.length === 8 ? '　<span style="color:#ffdd44">🎉 全クリア！</span>' : ''}
-      </div>
-    </div>`;
-
-  dungeons.forEach(({ d, i, locked }) => {
-    const el = $(`dng-${d.id}`);
-    if (!el || locked) return;
-    el.onclick = () => {
-      sfxSelect();
-      startBattle(i);
-    };
-  });
-
-  if (G.completedDomains.length === 8) {
-    setTimeout(() => { sfxVictory(); showScreen('gameClear'); }, 300);
-  }
-}
-
-// ── BATTLE START ─────────────────────────────────────────────────────────────
-function startBattle(idx) {
-  const domain = DOMAINS[idx];
-  G.domainIdx = idx;
-  G.domain = domain;
-  G.enemyMaxHp = domain.isFinalBoss ? ENEMY_HP_BOSS : ENEMY_HP_NORMAL;
-  G.enemyHp = G.enemyMaxHp;
-  G.queue = shuffle(domain.questions).slice(0, QUESTIONS_PER_BATTLE);
-  G.qIdx = 0;
-  G.results = [];
+  G.mp -= 10;
+  G.showingHint = true;
+  const q = G.battleQuestions[G.currentQIndex];
   G.phase = 'menu';
-  G.hintUsed = false;
-  showScreen('battle');
-}
-
-// ── BATTLE RENDER ─────────────────────────────────────────────────────────────
-function renderBattle(c) {
-  const d = G.domain;
-  const hpPct = G.hp / G.maxHp;
-  const mpPct = G.mp / G.maxMp;
-  const eHpPct = G.enemyHp / G.enemyMaxHp;
-  const currentQ = G.queue[G.qIdx] || null;
-  const isBoss = !!d.isFinalBoss;
-
-  const progressDots = Array.from({ length: QUESTIONS_PER_BATTLE }, (_, i) => {
-    if (i < G.results.length) {
-      return `<div class="progress-dot ${G.results[i]}"></div>`;
-    }
-    if (i === G.qIdx) return `<div class="progress-dot current"></div>`;
-    return `<div class="progress-dot"></div>`;
-  }).join('');
-
-  const msgText = getPhaseMessage(currentQ);
-
-  const menuDisabled = G.phase !== 'menu';
-  const fightDisabled = menuDisabled || !currentQ;
-  const magicDisabled = menuDisabled || G.mp < HINT_MP_COST || G.hintUsed || !currentQ;
-  const itemDisabled = menuDisabled || G.potions <= 0 || G.hp >= G.maxHp;
-  const runDisabled = menuDisabled || !currentQ;
-
-  c.innerHTML = `
-    <div class="battle-screen" id="battle-main" style="position:relative">
-      <div class="battle-top">
-        <div class="enemy-side" id="enemy-side">
-          <div id="enemy-sprite" class="enemy-sprite">${d.enemyEmoji}</div>
-          <div class="enemy-name">${d.enemyName}${isBoss ? ' 👑 BOSS' : ''}</div>
-          <div class="enemy-domain">${d.subtitle}</div>
-          <div class="enemy-hp-row">
-            <span class="stat-label" style="font-size:7px">HP</span>
-            <div class="bar-outer" style="max-width:160px">
-              <div class="bar-inner ${barClass(eHpPct)}" id="enemy-hp-bar"
-                   style="width:${Math.max(0, eHpPct * 100).toFixed(1)}%;background:${hpColor(eHpPct)}"></div>
-            </div>
-            <span class="stat-num" style="font-size:7px;min-width:60px">${G.enemyHp}/${G.enemyMaxHp}</span>
-          </div>
-        </div>
-
-        <div class="player-side" id="player-side">
-          <div class="player-name-row">🧙 ${G.playerName}</div>
-          <div class="stat-row" style="margin-top:8px">
-            <span class="stat-label">HP</span>
-            <div class="bar-outer">
-              <div class="bar-inner ${barClass(hpPct)}" id="player-hp-bar"
-                   style="width:${Math.max(0, hpPct * 100).toFixed(1)}%"></div>
-            </div>
-            <span class="stat-num" id="player-hp-num">${G.hp}/${G.maxHp}</span>
-          </div>
-          <div class="stat-row">
-            <span class="stat-label">MP</span>
-            <div class="bar-outer">
-              <div class="bar-inner bar-mp" style="width:${Math.max(0, mpPct * 100).toFixed(1)}%"></div>
-            </div>
-            <span class="stat-num">${G.mp}/${G.maxMp}</span>
-          </div>
-          <div style="font-size:7px;color:#888;margin-top:6px">🧪 ポーション: ${G.potions}</div>
-          <div style="font-size:7px;color:#ffdd44;margin-top:2px">⭐ スコア: ${G.score}</div>
-        </div>
-      </div>
-
-      <div class="battle-progress">
-        ${progressDots}
-        <span class="progress-label">Q${G.qIdx + 1}/${QUESTIONS_PER_BATTLE}</span>
-      </div>
-
-      <div class="message-box" id="battle-msg">${msgText}</div>
-
-      <div class="battle-menu">
-        <button class="menu-btn" id="btn-fight" ${fightDisabled ? 'disabled' : ''}>
-          <span class="cmd">⚔️ FIGHT</span>
-          <span class="sub">問題に挑戦</span>
-        </button>
-        <button class="menu-btn" id="btn-magic" ${magicDisabled ? 'disabled' : ''}>
-          <span class="cmd">🔮 MAGIC</span>
-          <span class="sub">ヒント (${HINT_MP_COST}MP)${G.hintUsed ? ' 使用済み' : ''}</span>
-        </button>
-        <button class="menu-btn" id="btn-item" ${itemDisabled ? 'disabled' : ''}>
-          <span class="cmd">🧪 ITEM</span>
-          <span class="sub">ポーション (+${POTION_HEAL}HP) 残${G.potions}個</span>
-        </button>
-        <button class="menu-btn btn-red" id="btn-run" ${runDisabled ? 'disabled' : ''}>
-          <span class="cmd">🏃 RUN</span>
-          <span class="sub">スキップ (-${RUN_DAMAGE}HP)</span>
-        </button>
-      </div>
-
-      <div id="question-overlay" style="display:none;position:absolute;inset:0;background:rgba(0,0,20,0.95);
-           display:none;flex-direction:column;padding:16px;gap:10px;z-index:10"></div>
-    </div>`;
-
-  if (!fightDisabled)  $('btn-fight').onclick = () => { sfxSelect(); handleFight(); };
-  if (!magicDisabled) $('btn-magic').onclick = () => { sfxSelect(); handleMagic(); };
-  if (!itemDisabled)  $('btn-item').onclick  = () => { sfxSelect(); handleItem(); };
-  if (!runDisabled)   $('btn-run').onclick   = () => { sfxSelect(); handleRun(); };
-}
-
-function getPhaseMessage(q) {
-  if (G.phase === 'menu') {
-    if (!q) return '全ての問題が終わりました！';
-    return `${G.domain.enemyName}が立ちはだかっている！<br>コマンドを選べ！`;
-  }
-  return '';
-}
-
-// ── BATTLE ACTIONS ────────────────────────────────────────────────────────────
-function handleFight() {
-  G.phase = 'question';
-  const q = G.queue[G.qIdx];
-  showQuestionOverlay(q);
-}
-
-function showQuestionOverlay(q) {
-  const c = gc();
-  let html = `
-    <div class="battle-screen" id="battle-main" style="position:relative;display:flex;flex-direction:column">
-      <div style="padding:12px;border-bottom:2px solid #444;display:flex;justify-content:space-between;align-items:center">
-        <span style="font-size:8px;color:#aaf">Q${G.qIdx + 1}/${QUESTIONS_PER_BATTLE} — ${G.domain.enemyName}</span>
-        <span style="font-size:8px;color:#ffdd44">${G.playerName} HP:${G.hp}/${G.maxHp}</span>
-      </div>
-      <div class="question-text anim-fade-in">${q.text}</div>`;
-
-  if (G.hintUsed) {
-    html += `<div class="hint-box anim-fade-in">💡 ヒント: ${q.hint}</div>`;
-  }
-
-  html += `<div class="options-list">
-    ${q.options.map((opt, i) => `
-      <button class="option-btn" id="opt-${i}" data-i="${i}">
-        <span class="option-label">${'ABCD'[i]}.</span>
-        <span>${opt}</span>
-      </button>`).join('')}
-  </div></div>`;
-
-  c.innerHTML = html;
-
-  q.options.forEach((_, i) => {
-    const btn = $(`opt-${i}`);
-    if (btn) btn.onclick = () => handleAnswer(i);
-  });
-}
-
-function handleAnswer(chosen) {
-  const q = G.queue[G.qIdx];
-  const correct = chosen === q.correct;
-  const isBoss = !!G.domain.isFinalBoss;
-
-  // Disable all option buttons
-  q.options.forEach((_, i) => {
-    const btn = $(`opt-${i}`);
-    if (!btn) return;
-    btn.disabled = true;
-    if (i === q.correct) btn.className = 'option-btn correct-ans';
-    else if (i === chosen && !correct) btn.className = 'option-btn wrong-ans';
-  });
-
-  if (correct) {
-    sfxCorrect();
-    const dmg = isBoss ? DMG_CORRECT_BOSS : DMG_CORRECT;
-    G.enemyHp = clamp(G.enemyHp - dmg, 0, G.enemyMaxHp);
-    G.score += isBoss ? 30 : 20;
-    G.results.push('correct');
-    showAnswerFeedback(q, true, dmg, 0);
-  } else {
-    sfxWrong();
-    const dmg = isBoss ? DMG_WRONG_BOSS : DMG_WRONG;
-    G.hp = clamp(G.hp - dmg, 0, G.maxHp);
-    G.results.push('wrong');
-    showAnswerFeedback(q, false, 0, dmg);
-  }
-
-  G.qIdx++;
-  G.hintUsed = false;
-}
-
-function showAnswerFeedback(q, correct, enemyDmg, playerDmg) {
-  // Append explanation below options
-  const existing = document.querySelector('.options-list');
-  if (existing) {
-    const expDiv = document.createElement('div');
-    expDiv.className = 'explanation-box anim-fade-in';
-    expDiv.style.margin = '0 0 8px 0';
-    expDiv.innerHTML = correct
-      ? `✅ <span style="color:#44ff88">正解！</span><br>${q.explanation}`
-      : `❌ <span style="color:#ff4444">不正解。</span><br>正解: ${q.options[q.correct]}<br><br>${q.explanation}`;
-    existing.after(expDiv);
-  }
-
-  // Show next button
-  const btn = document.createElement('button');
-  btn.className = 'btn';
-  btn.style.cssText = 'margin:8px 16px 12px;width:calc(100% - 32px)';
-  btn.textContent = isLastQuestion() ? '⚔️ バトル終了 →' : '▶ 次の問題へ';
-  btn.onclick = () => {
-    sfxSelect();
-    if (G.hp <= 0) {
-      showScreen('gameOver');
-      return;
-    }
-    if (isLastQuestion()) {
-      endBattle();
-    } else {
-      G.phase = 'menu';
-      showScreen('battle');
-    }
-  };
-
-  const battleMain = document.getElementById('battle-main');
-  if (battleMain) battleMain.appendChild(btn);
-}
-
-function isLastQuestion() {
-  return G.qIdx >= QUESTIONS_PER_BATTLE;
-}
-
-function handleMagic() {
-  if (G.mp < HINT_MP_COST || G.hintUsed) return;
-  G.mp -= HINT_MP_COST;
-  G.hintUsed = true;
-
-  const q = G.queue[G.qIdx];
-  const msg = $('battle-msg');
-  if (msg) {
-    msg.innerHTML = `🔮 ヒント: <span style="color:#aaaaff">${q.hint}</span>`;
-  }
-  // Re-render to update MP display
-  G.phase = 'menu';
-  renderBattle(gc());
-  // Show hint in message
-  const msg2 = $('battle-msg');
-  if (msg2) {
-    msg2.innerHTML = `🔮 ヒント: <span style="color:#aaaaff">${q.hint}</span>`;
+  render();
+  if (q) {
+    setTimeout(() => setMessage('✨ ヒント！\n' + q.hint), 50);
   }
 }
 
-function handleItem() {
-  if (G.potions <= 0 || G.hp >= G.maxHp) return;
+function doItem() {
+  if (G.potions <= 0) {
+    G.phase = 'menu';
+    render();
+    setTimeout(() => setMessage('ポーションがない！\nアイテムがありません。'), 50);
+    return;
+  }
   G.potions--;
-  const healed = Math.min(POTION_HEAL, G.maxHp - G.hp);
-  G.hp = clamp(G.hp + POTION_HEAL, 0, G.maxHp);
-  sfxPotion();
+  const heal = 35;
+  G.hp = Math.min(G.hp + heal, G.maxHp);
   G.phase = 'menu';
-  renderBattle(gc());
-  const msg = $('battle-msg');
-  if (msg) msg.innerHTML = `🧪 ポーションを使った！ HP が <span style="color:#44ff88">+${healed}</span> 回復した！`;
+  render();
+  setTimeout(() => setMessage(`🧪 ポーションを飲んだ！\nHP +${heal} 回復！`), 50);
 }
 
-function handleRun() {
-  G.hp = clamp(G.hp - RUN_DAMAGE, 0, G.maxHp);
-  G.results.push('wrong');
-  G.qIdx++;
-  G.hintUsed = false;
+function doRun() {
+  const damage = 10;
+  G.hp -= damage;
+  flashPlayerStats();
+  soundWrong();
+  G.phase = 'menu';
 
   if (G.hp <= 0) {
-    showScreen('gameOver');
+    G.hp = 0;
+    render();
+    setTimeout(() => {
+      setMessage('逃げようとしたが…\nやられてしまった！');
+      setTimeout(() => goGameOver(), 2000);
+    }, 50);
     return;
   }
 
-  if (isLastQuestion()) {
-    endBattle();
-  } else {
-    G.phase = 'menu';
-    showScreen('battle');
-    const msg = $('battle-msg');
-    if (msg) msg.innerHTML = `🏃 問題をスキップした！ HP が <span style="color:#ff4444">-${RUN_DAMAGE}</span> 減った...`;
-  }
-}
-
-// ── BATTLE END ────────────────────────────────────────────────────────────────
-function endBattle() {
-  const correct = G.results.filter(r => r === 'correct').length;
-  const won = G.enemyHp === 0 || correct >= Math.ceil(QUESTIONS_PER_BATTLE / 2);
-
-  if (won) {
-    sfxVictory();
-    if (!G.completedDomains.includes(G.domain.id)) {
-      G.completedDomains.push(G.domain.id);
-      G.score += 50; // dungeon clear bonus
-    }
-    // Partial heal after victory
-    G.hp = clamp(G.hp + 20, 0, G.maxHp);
-    G.mp = clamp(G.mp + 5, 0, G.maxMp);
-    saveGame();
-    showScreen('victory');
-  } else {
-    sfxWrong();
-    showScreen('defeat');
-  }
-}
-
-// ── VICTORY SCREEN ────────────────────────────────────────────────────────────
-function renderVictory(c) {
-  const correct = G.results.filter(r => r === 'correct').length;
-  const d = G.domain;
-  const isAllClear = G.completedDomains.length === 8;
-
-  c.innerHTML = `
-    <div class="result-screen">
-      <div class="result-emoji">🎉</div>
-      <div class="result-title" style="color:#ffdd44;font-size:18px">VICTORY!</div>
-      <div class="panel" style="padding:20px;min-width:320px">
-        <div style="font-size:9px;color:#ffdd44;margin-bottom:12px;text-align:center">
-          ${d.name} クリア！
-        </div>
-        <div class="result-stats">
-          正答数: <span style="color:#44ff88">${correct}/${QUESTIONS_PER_BATTLE}</span><br>
-          敵HP残量: <span style="color:#ff8888">${G.enemyHp}/${G.enemyMaxHp}</span><br>
-          現在HP: <span style="color:${hpColor(G.hp/G.maxHp)}">${G.hp}/${G.maxHp} (+20回復)</span><br>
-          スコア: <span style="color:#ffdd44">${G.score}</span><br>
-          クリア済み: <span style="color:#44ff88">${G.completedDomains.length}/8</span>
-        </div>
-      </div>
-      ${isAllClear
-        ? `<div style="font-size:10px;color:#ffdd44;animation:pulse 1s infinite">🏆 全ダンジョン制覇！</div>
-           <button class="btn" id="btn-clear">エンディングへ →</button>`
-        : `<button class="btn" id="btn-map">ワールドマップへ →</button>`
-      }
-    </div>`;
-
-  if (isAllClear) {
-    $('btn-clear').onclick = () => showScreen('gameClear');
-  } else {
-    $('btn-map').onclick = () => showScreen('worldMap');
-  }
-}
-
-// ── DEFEAT SCREEN ─────────────────────────────────────────────────────────────
-function renderDefeat(c) {
-  const correct = G.results.filter(r => r === 'correct').length;
-  c.innerHTML = `
-    <div class="result-screen">
-      <div class="result-emoji">💀</div>
-      <div style="font-size:18px;color:#ff4444">DEFEAT...</div>
-      <div class="panel" style="padding:20px;min-width:320px">
-        <div style="font-size:9px;color:#888;margin-bottom:12px;text-align:center">
-          ${G.domain.name} 失敗
-        </div>
-        <div class="result-stats">
-          正答数: <span style="color:#ff8888">${correct}/${QUESTIONS_PER_BATTLE}</span><br>
-          現在HP: <span style="color:#ff4444">${G.hp}/${G.maxHp}</span>
-        </div>
-        <div style="font-size:7px;color:#888;margin-top:12px;line-height:2">
-          ヒント: もう一度挑戦して<br>正解の解説を確認しよう！
-        </div>
-      </div>
-      <div style="display:flex;gap:12px">
-        <button class="btn" id="btn-retry">🔄 もう一度</button>
-        <button class="btn" id="btn-map">🗺️ マップへ</button>
-      </div>
-    </div>`;
-
-  $('btn-retry').onclick = () => { sfxSelect(); startBattle(G.domainIdx); };
-  $('btn-map').onclick   = () => { sfxSelect(); showScreen('worldMap'); };
-}
-
-// ── GAME OVER ─────────────────────────────────────────────────────────────────
-function renderGameOver(c) {
-  c.innerHTML = `
-    <div class="gameover-screen">
-      <div class="gameover-title">GAME OVER</div>
-      <div style="font-size:40px">💀</div>
-      <div style="font-size:9px;color:#888;line-height:2.5;text-align:center">
-        ${G.playerName} のHPが 0 になってしまった...<br>
-        再挑戦してTerraformの知識を深めよう！<br>
-        スコア: <span style="color:#ffdd44">${G.score}</span>
-      </div>
-      <div style="display:flex;gap:12px">
-        <button class="btn" id="btn-retry2">🔄 同じダンジョンを再挑戦</button>
-        <button class="btn btn-red" id="btn-title">タイトルへ</button>
-      </div>
-    </div>`;
-
-  // Restore some HP for retry
-  $('btn-retry2').onclick = () => {
-    sfxSelect();
-    G.hp = Math.max(30, Math.floor(G.maxHp * 0.3));
-    startBattle(G.domainIdx);
-  };
-  $('btn-title').onclick = () => { sfxSelect(); resetGame(); showScreen('title'); };
-}
-
-// ── GAME CLEAR ────────────────────────────────────────────────────────────────
-function renderGameClear(c) {
-  c.innerHTML = `
-    <div class="clear-screen">
-      <div style="font-size:32px">🏆</div>
-      <div class="clear-title">TERRAFORM QUEST<br>クリア！！</div>
-      <div class="panel anim-victory" style="padding:24px;max-width:480px;text-align:center">
-        <div style="font-size:10px;color:#ffdd44;line-height:2.5">
-          🎉 全8ダンジョン制覇！<br>
-          HashiCorp Terraform の達人への道を歩み始めた！
-        </div>
-        <div style="margin-top:16px;font-size:14px;color:#ffdd44">
-          最終スコア: ${G.score}点
-        </div>
-        <div style="margin-top:12px;font-size:8px;color:#aaa;line-height:2.5">
-          プレイヤー: ${G.playerName}<br>
-          正解問題数: 〜 ${G.score >= 350 ? '素晴らしい！' : G.score >= 250 ? 'よくできました！' : 'もう一度挑戦しよう！'}
-        </div>
-      </div>
-      <div style="font-size:8px;color:#aaf;line-height:2.5;max-width:480px;text-align:center">
-        次のステップ:<br>
-        📖 HashiCorp公式ドキュメント<br>
-        🧪 実際にTerraformを使ってみよう<br>
-        📝 HashiCorp Certified: Terraform Associate 試験に挑戦！
-      </div>
-      <div style="display:flex;gap:12px;margin-top:8px">
-        <button class="btn" id="btn-replay">🔄 もう一度プレイ</button>
-        <button class="btn" id="btn-map2">🗺️ マップへ</button>
-      </div>
-    </div>`;
-
-  $('btn-replay').onclick = () => { sfxSelect(); resetGame(); showScreen('title'); };
-  $('btn-map2').onclick   = () => { sfxSelect(); showScreen('worldMap'); };
-}
-
-// ── INIT ──────────────────────────────────────────────────────────────────────
-window.onload = () => {
+  G.currentQIndex++;
   render();
-};
+
+  if (G.currentQIndex >= G.battleQuestions.length) {
+    setTimeout(() => endBattle(), 200);
+  } else {
+    setTimeout(() => setMessage(`逃げた！\n${damage}ダメージを受けた…\n次の問題へ進む。`), 50);
+  }
+}
+
+// ---- Answer Handling ----
+function handleAnswer(selected) {
+  const q = G.battleQuestions[G.currentQIndex];
+  if (!q || G.phase !== 'question') return;
+
+  const correct = selected === q.answer;
+
+  // Visual feedback on options
+  const optBtns = document.querySelectorAll('.option-btn[data-opt]');
+  optBtns.forEach(btn => {
+    const i = parseInt(btn.dataset.opt, 10);
+    if (i === q.answer) btn.classList.add('correct');
+    else if (i === selected && !correct) btn.classList.add('wrong');
+    btn.style.pointerEvents = 'none';
+  });
+
+  if (correct) {
+    const baseDmg = 20 + Math.floor(Math.random() * 6);
+    G.enemyHp = Math.max(0, G.enemyHp - baseDmg);
+    const scoreGain = Math.max(20, 100 - G.wrongCount * 20);
+    G.score += scoreGain;
+    soundCorrect();
+    shakeEnemy();
+    G.phase = 'result';
+
+    // Update HP bar visually
+    const bar = document.getElementById('enemy-hp-bar');
+    if (bar) {
+      bar.style.width = hpBarWidth(G.enemyHp, G.enemyMaxHp);
+      bar.className = `hp-bar-inner ${hpBarClass(G.enemyHp, G.enemyMaxHp)}`;
+    }
+
+    setTimeout(() => {
+      G.currentQIndex++;
+      G.phase = 'menu';
+      G.wrongCount = 0;
+
+      if (G.enemyHp <= 0) {
+        render();
+        setTimeout(() => {
+          soundVictory();
+          setMessage(`✅ 正解！ (+${scoreGain}点)\n${G.currentEnemy.enemyName}を倒した！\n勝利！！`);
+          setTimeout(() => endBattle(), 2500);
+        }, 50);
+      } else if (G.currentQIndex >= G.battleQuestions.length) {
+        render();
+        setTimeout(() => endBattle(), 300);
+      } else {
+        render();
+        setTimeout(() => setMessage(`✅ 正解！ (+${scoreGain}点)\n${baseDmg}ダメージ！`), 50);
+      }
+    }, 1500);
+
+  } else {
+    // Wrong answer
+    G.wrongCount++;
+    const dmg = 15 + Math.floor(Math.random() * 6);
+    G.hp -= dmg;
+    soundWrong();
+    flashPlayerStats();
+    G.phase = 'result';
+
+    // Update player HP bar
+    const bar = document.querySelector('#player-stats-panel .hp-bar-inner');
+    if (bar) {
+      bar.style.width = hpBarWidth(G.hp, G.maxHp);
+      bar.className = `hp-bar-inner ${hpBarClass(G.hp, G.maxHp)}`;
+    }
+
+    if (G.hp <= 0) {
+      G.hp = 0;
+      setTimeout(() => {
+        G.phase = 'menu';
+        render();
+        setTimeout(() => {
+          setMessage(`❌ 不正解...\n${dmg}ダメージ！\n力尽きてしまった…`);
+          setTimeout(() => goGameOver(), 2500);
+        }, 50);
+      }, 1500);
+    } else {
+      setTimeout(() => {
+        G.currentQIndex++;
+        G.phase = 'menu';
+        render();
+
+        if (G.currentQIndex >= G.battleQuestions.length) {
+          setTimeout(() => endBattle(), 300);
+        } else {
+          setTimeout(() => setMessage(`❌ 不正解...\n${dmg}ダメージ！\n次の問題へ進む。`), 50);
+        }
+      }, 1500);
+    }
+  }
+}
+
+// ---- End Battle ----
+function endBattle() {
+  const healAmt = 20;
+  G.hp = Math.min(G.hp + healAmt, G.maxHp);
+
+  if (G.enemyHp <= 0) {
+    // Victory
+    if (!G.clearedDungeons.includes(G.currentDomain)) {
+      G.clearedDungeons.push(G.currentDomain);
+    }
+    saveProgress();
+    soundVictory();
+
+    if (G.clearedDungeons.length >= DUNGEONS.length) {
+      setTimeout(() => {
+        G.screen = 'gameClear';
+        render();
+      }, 1000);
+    } else {
+      G.screen = 'battle';
+      render();
+      setTimeout(() => {
+        setMessage(`✨ ダンジョン攻略！\nHP +${healAmt} 回復。\nワールドマップに戻る…`);
+        setTimeout(() => {
+          G.screen = 'worldMap';
+          G.phase = 'menu';
+          render();
+        }, 2500);
+      }, 100);
+    }
+  } else {
+    // Questions exhausted, enemy survived
+    G.screen = 'battle';
+    render();
+    setTimeout(() => {
+      setMessage(`戦闘終了！\nHP +${healAmt} 回復。\nワールドマップに戻る…`);
+      setTimeout(() => {
+        G.screen = 'worldMap';
+        G.phase = 'menu';
+        render();
+      }, 2500);
+    }, 100);
+  }
+}
+
+// ---- Game Over ----
+function goGameOver() {
+  G.screen = 'gameOver';
+  render();
+}
+
+function renderGameOver() {
+  return `
+<div class="game-screen game-over-screen">
+  <div class="game-over-emoji">💀</div>
+  <div class="game-over-title">GAME OVER</div>
+  <div class="game-over-sub">勇者は倒れた…</div>
+  <div class="game-over-score">SCORE: ${G.score}</div>
+  <div style="font-size:8px;color:#886666;margin-top:8px">
+    攻略ダンジョン: ${G.clearedDungeons.length}/${DUNGEONS.length}
+  </div>
+  <button class="btn" id="retry-btn" style="margin-top:24px;font-size:9px">
+    🔄 もう一度挑戦
+  </button>
+  <div style="font-size:7px;color:#664444;margin-top:8px">Enterキーでリトライ</div>
+</div>`;
+}
+
+function bindGameOver() {
+  const btn = document.getElementById('retry-btn');
+  if (btn) {
+    btn.addEventListener('click', () => restartGame());
+  }
+}
+
+function restartGame() {
+  G.hp = G.maxHp;
+  G.mp = G.maxMp;
+  G.potions = 3;
+  G.screen = 'worldMap';
+  G.phase = 'menu';
+  G.worldMapCursor = 0;
+  render();
+}
+
+// ---- Game Clear ----
+function renderGameClear() {
+  return `
+<div class="game-screen game-clear-screen">
+  <div class="game-clear-emoji">🏆</div>
+  <div class="game-clear-title">GAME CLEAR!</div>
+  <div class="game-clear-sub">テラフォームの伝説が完結した！</div>
+  <div style="font-size:9px;color:#88ffaa;margin-top:8px">
+    全8ダンジョンを攻略！
+  </div>
+  <div class="game-clear-score">FINAL SCORE: ${G.score}</div>
+  <div style="font-size:8px;color:#998833;margin-top:8px">
+    HashiCorp Certified: Terraform Associate<br>
+    合格への準備が整った！
+  </div>
+  <button class="btn" id="clear-btn" style="margin-top:20px;font-size:9px;border-color:#ffff00;color:#ffff00">
+    🔄 もう一度プレイ
+  </button>
+  <div style="font-size:7px;color:#664400;margin-top:8px">Enterキーでタイトルへ</div>
+</div>`;
+}
+
+function bindGameClear() {
+  const btn = document.getElementById('clear-btn');
+  if (btn) {
+    btn.addEventListener('click', () => goTitle());
+  }
+}
+
+function goTitle() {
+  G.screen = 'title';
+  G.hp = G.maxHp;
+  G.mp = G.maxMp;
+  G.potions = 3;
+  G.phase = 'menu';
+  render();
+}
+
+// ---- Global Keyboard Handler ----
+document.addEventListener('keydown', handleKey);
+
+function handleKey(e) {
+  // Prevent default for arrow keys to stop page scroll
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)) {
+    e.preventDefault();
+  }
+
+  switch(G.screen) {
+    case 'title':
+      if (e.key === 'Enter') {
+        soundMenuSelect();
+        G.screen = 'nameEntry';
+        render();
+      }
+      break;
+
+    case 'nameEntry':
+      // Handled by input element
+      break;
+
+    case 'worldMap':
+      handleWorldMapKey(e);
+      break;
+
+    case 'battle':
+      handleBattleKey(e);
+      break;
+
+    case 'gameOver':
+      if (e.key === 'Enter') restartGame();
+      break;
+
+    case 'gameClear':
+      if (e.key === 'Enter') goTitle();
+      break;
+  }
+}
+
+function handleWorldMapKey(e) {
+  const cols = 2;
+  const rows = 4;
+  let cur = G.worldMapCursor;
+
+  switch(e.key) {
+    case 'ArrowRight':
+      if (cur % cols < cols - 1) cur++;
+      break;
+    case 'ArrowLeft':
+      if (cur % cols > 0) cur--;
+      break;
+    case 'ArrowDown':
+      if (cur + cols < DUNGEONS.length) cur += cols;
+      break;
+    case 'ArrowUp':
+      if (cur - cols >= 0) cur -= cols;
+      break;
+    case 'Enter':
+      if (isDungeonUnlocked(G.worldMapCursor)) {
+        startBattle(G.worldMapCursor);
+      }
+      return;
+    default:
+      return;
+  }
+
+  soundMenuSelect();
+  G.worldMapCursor = cur;
+  renderWorldMapCursor();
+}
+
+function handleBattleKey(e) {
+  if (G.phase === 'question') {
+    // 1-4 keys for options
+    const numKey = parseInt(e.key, 10);
+    if (numKey >= 1 && numKey <= 4) {
+      handleAnswer(numKey - 1);
+    }
+    return;
+  }
+
+  if (G.phase === 'result') return; // waiting for animation
+
+  if (G.phase === 'menu') {
+    // Navigate 2x2 battle menu
+    let sel = G.selectedMenu;
+    switch(e.key) {
+      case 'ArrowLeft':
+        if (sel % 2 === 1) sel--;
+        break;
+      case 'ArrowRight':
+        if (sel % 2 === 0) sel++;
+        break;
+      case 'ArrowUp':
+        if (sel >= 2) sel -= 2;
+        break;
+      case 'ArrowDown':
+        if (sel < 2) sel += 2;
+        break;
+      case 'Enter':
+        soundMenuSelect();
+        handleMenuSelect(G.selectedMenu);
+        return;
+      default:
+        return;
+    }
+    soundMenuSelect();
+    G.selectedMenu = sel;
+    // Re-render just the battle menu highlight
+    document.querySelectorAll('#battle-menu .btn[data-menu]').forEach(btn => {
+      const i = parseInt(btn.dataset.menu, 10);
+      btn.classList.toggle('selected', i === G.selectedMenu);
+    });
+  }
+}
+
+// ---- Initialize ----
+(function init() {
+  loadProgress();
+  render();
+})();
